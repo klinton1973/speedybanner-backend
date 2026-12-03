@@ -123,6 +123,13 @@ router.post('/create-payment-intent', async (req, res) => {
   }
   if (claimedCents !== discount) console.warn(`[coupon] client claimed ${claimedCents}c, server computed ${discount}c for ${customerEmail}`);
   const amount = subtotalCents - discount;
+  // A $0 total is only a real order when a valid coupon produced it. A cart whose lines carry no
+  // price (the T-shirt panel before any sizes were entered, 2026-12-02) is refused instead of
+  // being saved as a "free coupon" order.
+  if (amount <= 0 && discount === 0) {
+    console.warn(`[checkout] refused $0 order without a coupon from ${customerEmail} on ${site}`);
+    return res.status(400).json({ error: 'This order has no price yet. Please remove the item, add it again after choosing your size and quantity, then check out.' });
+  }
 
   try {
     // ── Free order (100% coupon) ─────────────────────────────────────────────

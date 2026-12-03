@@ -112,9 +112,18 @@ test('price tampering and missing token are rejected before any charge', async (
 });
 
 test('100% coupon order is saved paid with no Square call', async () => {
-  const res = await post('/checkout/square-pay', order({ discountCents: 4000, sourceId: undefined }));
+  process.env.COUPON_CODES = 'TESTFREE=pct:100';
+  const res = await post('/checkout/square-pay', order({ discountCents: 4000, couponCode: 'testfree', sourceId: undefined }));
+  delete process.env.COUPON_CODES;
   assert.equal((await res.json()).free, true);
   assert.equal(db.orders[0].amount_cents, 0); assert.equal(db.orders[0].status, 'paid');
+});
+
+test('a $0 cart without a coupon is refused, not saved as a free order', async () => {
+  const res = await post('/checkout/square-pay', order({ items: [{ name: 'T-Shirt', totalPrice: 0 }], sourceId: undefined }));
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /no price/);
+  assert.equal(db.orders.length, 0); assert.equal(sent.length, 0);
 });
 
 test('saved card owned by someone else is refused', async () => {

@@ -619,3 +619,4 @@ module.exports.deliverySchedule = deliverySchedule;
 module.exports.orderRef = orderRef;
 module.exports.subjectPrefix = subjectPrefix;
 module.exports.sendOrderText = sendOrderText;
+module.exports._dates = { shippingFlags, leadDaysFor, etDate, isBusinessDay, addBusinessDays, escapeHtml };

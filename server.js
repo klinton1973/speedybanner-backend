@@ -25,11 +25,14 @@ app.use('/admin',    require('./routes/admin'));
 app.use('/quote',    require('./routes/quote'));         // contact-page custom quote requests
 const trackingRouter = require('./routes/tracking');
 app.use('/tracking', trackingRouter);
+const lateRouter = require('./routes/late');             // paid-but-not-shipped reminders + "mark as shipped" page
+app.use('/late', lateRouter);
 // Background workers email real customers. Never start them in local test mode, so a test
 // run against the live database cannot send reminders or digests.
 if (process.env.ALLOW_LOCAL_TEST !== '1') {
   trackingRouter.startUnmatchedTrackingWorker();
   require('./routes/abandoned').startAbandonedCheckoutWorker();
+  lateRouter.startLateOrderWorker();
 }
 
 // Local sandbox test page — only served when you run the server yourself with ALLOW_LOCAL_TEST=1.

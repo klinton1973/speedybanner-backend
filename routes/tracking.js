@@ -2,6 +2,7 @@ const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { Resend } = require('resend');
 const { replyToForSite } = require('../sites');
+const { pushAlert } = require('../lib/push');
 
 const router = express.Router();
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
@@ -124,6 +125,75 @@ function parseSigns365Receipt(text) {
 //   Silverton, OR 97381
 //   Shipped ...
 // So no receipt lookup is needed; the match runs on name, then street + zip (2026-10-29).
+// A vendor email that is waiting on Klinton, most often a proof to approve. Order #1288 ($756)
+// was cancelled on 2026-12-04 because a B2Sign proof was never approved: the request was one
+// more email in the inbox. Every b2sign.com email is already forwarded here, so anything from a
+// vendor that talks about a proof / approval / artwork problem and is not a shipped notice or a
+// receipt now goes to the phone. B2Sign's proof email (sample from Klinton, 2026-12-06) reads:
+//   "Please find the following requested email proof for job A1234567-02/(sample-2)
+//    Approval of this proof is required before production will begin."
+// A proof that needs approval is an emergency alert (repeats until acknowledged); other vendor
+// "something is wrong with the file" wording is a normal high-priority alert.
+const VENDOR_PROOF = /approval of (this|the|your) proofs? is required|email proof for job|\bproofs?\b[^.]{0,80}\bapprov|\bapprov[^.]{0,80}\bproofs?\b/i;
+const VENDOR_ACTION = /artwork (issue|problem|error)|file (issue|problem|error)|on hold|action (required|needed)|low[- ]resolution|re-?upload|reject|waiting (for|on) you/i;
+function parseVendorActionNeeded(text, data) {
+  const d = data || {};
+  const from = (d.from && (d.from.email || d.from.address)) || (typeof d.from === 'string' ? d.from : '') || '';
+  const subject = String(d.subject || '');
+  const t = String(text || '').replace(/\s+/g, ' ');
+  const vendor = /b2sign/i.test(from + ' ' + subject + ' ' + t) ? 'B2Sign' : /signs365/i.test(from + ' ' + subject + ' ' + t) ? 'Signs365' : null;
+  if (!vendor) return null;
+  if (/has (been )?shipped|receipt for order/i.test(subject + ' ' + t)) return null;
+  const all = subject + ' ' + t;
+  const proof = VENDOR_PROOF.test(all);
+  if (!proof && !VENDOR_ACTION.test(all)) return null;
+  // "job A1234567-02/(sample-2)" on a proof email, "Order A9253351" elsewhere.
+  const o = all.match(/\b(?:job|order)\s*#?:?\s*([A-Z]?\d{6,}(?:-\d+)?(?:\/\([^)\s]{1,40}\))?)/i);
+  const at = Math.max(0, t.search(proof ? VENDOR_PROOF : VENDOR_ACTION) - 120);
+  return { vendor, proof, subject, vendorOrder: o ? o[1] : null, excerpt: t.slice(at, at + 400).trim() };
+}
+
+// B2Sign's order confirmation arrives the moment an order is placed with them:
+//   "Thank you for your order! ... Here is your order information: Order Number : A1234567 ...
+//    Date Ordered : 12/02/2026  Order Total : $100.0"
+// It names no recipient, so it cannot be tied to one customer order by address. It is stored in
+// vendor_orders with no address; routes/late.js pairs it with a paid order by time.
+function parseB2SignOrderPlaced(text) {
+  const t = String(text || '').replace(/\s+/g, ' ');
+  if (!/b2sign/i.test(t) || !/thank you for your order/i.test(t) || /has been shipped/i.test(t)) return null;
+  const o = t.match(/Order Number\s*:?\s*([A-Z]\d{6,})/i);
+  return o ? { vendorOrder: o[1].toUpperCase() } : null;
+}
+
+// Does this stored vendor receipt (Signs365: name + street + zip of the ship-to) belong to this
+// customer order? Same tests the tracking match uses: the name, or street + zip.
+function receiptMatchesOrder(receipt, order) {
+  const addr = (order && order.shipping_address) || {};
+  if (!receipt || !receipt.recipient_name) return false;
+  if (namesMatch(receipt.recipient_name, addr.name) || namesMatch(addr.name, receipt.recipient_name)) return true;
+  if (emailHandleMatches(receipt.recipient_name, order.customer_email)) return true;
+  const zip = String(addr.zip || '').slice(0, 5);
+  return !!receipt.recipient_zip && zip === String(receipt.recipient_zip).slice(0, 5) && streetsMatch(receipt.recipient_street, addr.street);
+}
+
+async function alertVendorActionNeeded(a) {
+  const job = a.vendorOrder ? ' job ' + a.vendorOrder : '';
+  const title = a.proof
+    ? `APPROVE PROOF at ${a.vendor}:${job || ' a job'} will not print until you approve it`
+    : `${a.vendor} needs you:${job || ''} check the vendor email`;
+  await pushAlert({ title, message: `${a.subject || '(no subject)'}\n${a.excerpt}`, level: a.proof ? 'emergency' : 'high', tags: 'warning,art' });
+  const to = process.env.NOTIFY_EMAIL;
+  if (!to) return;
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const { error } = await resend.emails.send({
+    from: 'SpeedyBanner Orders <orders@speedybanner.com>',
+    to,
+    subject: `ACTION NEEDED: ${title}`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;color:#1a1a2e"><div style="background:#fef3c7;border:3px solid #f59e0b;border-radius:8px;padding:16px 20px"><div style="font-size:18px;font-weight:800;color:#92400e">${esc(title)}</div><p style="margin:10px 0 0">The order will not print or ship until this is handled at ${esc(a.vendor)}.</p></div><p><strong>Vendor email subject:</strong> ${esc(a.subject || '(none)')}</p><p style="color:#374151">${esc(a.excerpt)}</p></div>`,
+  });
+  if (error) console.error('Tracking webhook: vendor action email failed', error.message || error);
+}
+
 function parseB2SignShipped(text) {
   const t = text.replace(/\r\n/g, '\n');
   if (!/b2sign/i.test(t) || !/has been shipped/i.test(t)) return null;
@@ -371,6 +441,16 @@ router.post('/fedex', async (req, res) => {
       return;
     }
 
+    // B2Sign order confirmation: proof that an order was sent to the vendor (routes/late.js).
+    const b2placed = parseB2SignOrderPlaced(text);
+    if (b2placed) {
+      const { error: vError } = await supabase.from('vendor_orders')
+        .upsert({ vendor_order: b2placed.vendorOrder }, { onConflict: 'vendor_order', ignoreDuplicates: true });
+      if (vError) throw vError;
+      console.log('Tracking webhook: stored B2Sign order confirmation', b2placed.vendorOrder);
+      return;
+    }
+
     // Signs365 shipped email: look the recipient up from the receipt, then match like FedEx.
     let parsed = null, vendorOrder = null, recipientStreet = null;
     const b2 = parseB2SignShipped(text);
@@ -396,6 +476,11 @@ router.post('/fedex', async (req, res) => {
       if (!parsed.trackingNumber || !parsed.recipientName) {
         // Unknown layout (a vendor we do not parse yet, e.g. B2Sign): keep a compact excerpt in
         // the logs so a parser can be written from a real sample instead of guessing.
+        const action = parseVendorActionNeeded(text, req.body && req.body.data);
+        if (action) {
+          console.log('Tracking webhook: vendor is waiting on action', action.vendor, action.vendorOrder || '', action.subject);
+          await alertVendorActionNeeded(action);
+        }
         const d = (req.body && req.body.data) || {};
         const from = (d.from && (d.from.email || d.from.address)) || (typeof d.from === 'string' ? d.from : '') || '';
         console.error('Tracking webhook: could not parse tracking number/recipient from email', { trackingNumber: parsed.trackingNumber, recipientName: parsed.recipientName, from, subject: d.subject || '' });
@@ -501,7 +586,7 @@ async function checkUnmatchedTracking(now = new Date()) {
       // A Signs365 shipped email that arrived before its receipt: pick the recipient up now.
       if (row.vendor_order && !row.recipient_zip) {
         const { data: vo } = await supabase.from('vendor_orders').select('*').eq('vendor_order', row.vendor_order).maybeSingle();
-        if (vo) {
+        if (vo && vo.recipient_zip) { // B2Sign confirmations are stored without an address
           row.recipient_name = vo.recipient_name; row.recipient_zip = vo.recipient_zip; row.recipient_street = vo.recipient_street;
           await supabase.from('unmatched_tracking')
             .update({ recipient_name: vo.recipient_name, recipient_zip: vo.recipient_zip, recipient_street: vo.recipient_street })
@@ -569,6 +654,7 @@ function startUnmatchedTrackingWorker() {
 }
 
 router.startUnmatchedTrackingWorker = startUnmatchedTrackingWorker;
-router._test = { checkUnmatchedTracking, easternParts, buildDigestEmail, parseFedExEmail, normalizePhone, phonesMatch, findSingleMatch, parseSigns365Receipt, parseSigns365Shipped, emailText, streetsMatch };
+router._test = { checkUnmatchedTracking, easternParts, buildDigestEmail, parseFedExEmail, normalizePhone, phonesMatch, findSingleMatch, parseSigns365Receipt, parseSigns365Shipped, emailText, streetsMatch, parseVendorActionNeeded, parseB2SignShipped, parseB2SignOrderPlaced, receiptMatchesOrder };
+router.receiptMatchesOrder = receiptMatchesOrder;
 
 module.exports = router;

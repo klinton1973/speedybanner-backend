@@ -17,8 +17,8 @@
 //    2 PM ET (business days)  the same, plus same-day (rush) orders from today not sent yet
 //   10 PM ET (every day)      every paid order not sent to a vendor (he has until midnight)
 //
-// T-shirts have no vendor email and can take 3 to 5 days, so a T-shirt-only order is only
-// called late when it has no tracking after 5 business days.
+// T-shirts are ordered from Signs365 like everything else (Klinton, 2026-12-06), so they get
+// the same treatment: waiting until the Signs365 order email arrives.
 //
 // Each message goes to the phone (ntfy + Pushover) and to NOTIFY_EMAIL. The email has a signed
 // "Mark as handled" link per order (sets status 'printing', which ends the reminders). Nothing
@@ -44,21 +44,12 @@ const BIG_ORDER_CENTS = Number(process.env.BIG_ORDER_CENTS || 30000);
 // Klinton's times (2026-12-06): customers' cutoff is 9 PM but he has until midnight to place the
 // vendor order, so the nightly list goes out at 10 PM.
 const SLOTS = { 12: 'late', 14: 'due', 22: 'night' };
-const TSHIRT = /t-?\s?shirt|\btees?\b/i;
-const TSHIRT_DAYS = 5;
 const BASE_URL = (process.env.PUBLIC_BACKEND_URL || 'https://speedybanner-backend-production.up.railway.app').replace(/\/+$/, '');
 
 function dayKey(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 const paidAt = o => new Date(o.paid_at || o.created_at);
-
-// True when every priced line is a T-shirt (the no-charge "BACK side print file" line is ignored).
-function tshirtOnly(order) {
-  const priced = (order.items || []).filter(i => Number(i.totalPrice || i.price || 0) > 0);
-  const list = priced.length ? priced : (order.items || []);
-  return list.length > 0 && list.every(i => TSHIRT.test(String((i && i.name) || '')));
-}
 
 // The Eastern calendar day by which an order should have been sent to a vendor. Same-day (rush)
 // orders placed before 1 PM on a business day: that day. Everything else: the day it was placed
@@ -73,16 +64,11 @@ function placeBy(order) {
   return d;
 }
 
-// T-shirt-only orders: the day they should have shipped by (5 business days).
-function teeShipBy(order) {
-  return deliverySchedule(paidAt(order).toISOString(), TSHIRT_DAYS).ship;
-}
-
 // Pairs vendor order emails with customer orders. Returns Map(order id -> vendor order number).
 function pairVendorOrders(orders, vendorRows) {
   const placed = new Map();
   const rows = (vendorRows || []).filter(r => r && r.vendor_order && r.received_at);
-  const list = (orders || []).filter(o => !tshirtOnly(o));
+  const list = orders || [];
   const slack = 10 * 60 * 1000;
   // Signs365 receipts name the recipient.
   for (const o of list) {
@@ -107,12 +93,11 @@ function classify(orders, vendorRows, now = new Date()) {
   const placed = pairVendorOrders(orders, vendorRows);
   const out = { late: [], due: [], upcoming: [] };
   for (const o of orders || []) {
-    const tee = tshirtOnly(o);
-    if (!tee && placed.has(o.id)) continue;            // already with a vendor
-    const by = tee ? teeShipBy(o) : placeBy(o);
+    if (placed.has(o.id)) continue;                    // already with a vendor
+    const by = placeBy(o);
     const daysLate = Math.round((today - by) / 86400000);
     if (daysLate > STOP_AFTER_DAYS) continue;
-    const row = { order: o, by, daysLate, kind: tee ? 'tee' : 'vendor', rush: shippingFlags(o).rush };
+    const row = { order: o, by, daysLate, rush: shippingFlags(o).rush };
     if (daysLate > 0) out.late.push(row);
     else if (daysLate === 0) out.due.push(row);
     else out.upcoming.push(row);
@@ -159,7 +144,6 @@ function flagsText(o) {
 }
 function statusText(r) {
   const days = `${r.daysLate} day${r.daysLate === 1 ? '' : 's'}`;
-  if (r.kind === 'tee') return r.daysLate > 0 ? `T-shirts not shipped, ${days} past 5 business days` : `T-shirts, ship by ${fmtDay(r.by)}`;
   if (r.daysLate > 0) return `NOT sent to a vendor, ${days} overdue`;
   if (r.daysLate === 0) return 'not sent to a vendor yet';
   return `not sent to a vendor yet (prints ${fmtDay(r.by)})`;
@@ -179,7 +163,7 @@ function buildMessage(slot, groups) {
     };
   }
   if (slot === 'due') {
-    const rushToday = due.filter(r => r.rush && r.kind === 'vendor');
+    const rushToday = due.filter(r => r.rush);
     if (!late.length && !rushToday.length) return null;
     return {
       level: 'emergency',
@@ -343,4 +327,4 @@ router.post('/done', express.urlencoded({ extended: false }), async (req, res) =
 
 module.exports = router;
 module.exports.startLateOrderWorker = startLateOrderWorker;
-module.exports._test = { placeBy, teeShipBy, tshirtOnly, pairVendorOrders, classify, slotFor, buildMessage, buildEmail, signDone, verifyDone, runLatePass, sentSlots };
+module.exports._test = { placeBy, pairVendorOrders, classify, slotFor, buildMessage, buildEmail, signDone, verifyDone, runLatePass, sentSlots };

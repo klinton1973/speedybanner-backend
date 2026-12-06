@@ -57,7 +57,7 @@ global.fetch = async (url, opts) => {
 };
 
 const late = require('../routes/late');
-const { placeBy, teeShipBy, tshirtOnly, pairVendorOrders, classify, slotFor, buildMessage, buildEmail, signDone, verifyDone, runLatePass, sentSlots } = late._test;
+const { placeBy, pairVendorOrders, classify, slotFor, buildMessage, buildEmail, signDone, verifyDone, runLatePass, sentSlots } = late._test;
 const { parseVendorActionNeeded, parseB2SignShipped, parseB2SignOrderPlaced, parseSigns365Receipt, receiptMatchesOrder } = require('../routes/tracking')._test;
 const restore = require('../lib/restore');
 
@@ -146,14 +146,12 @@ test('reminders stop a week after the due date', () => {
 });
 
 // ---- T-shirts ----------------------------------------------------------------------------
-test('T-shirt-only orders need no vendor email and are late only after 5 business days', () => {
+test('T-shirt orders come from Signs365 too: flagged without its order email, cleared by it', () => {
   const tee = order({ items: [{ name: 'Custom T-Shirts', details: '10 shirts', totalPrice: 120 }, { name: 'BACK side print file', details: 'Print file for Custom T-Shirts - no charge', totalPrice: 0 }] });
-  assert.equal(tshirtOnly(tee), true);
-  assert.equal(tshirtOnly(order()), false);
-  assert.equal(key(teeShipBy(tee)), '2026-12-09');
-  const g = classify([tee], [], new Date('2026-12-08T15:00:00Z'));
-  assert.equal(g.late.length, 0); assert.equal(g.upcoming.length, 1);
-  assert.equal(classify([tee], [], new Date('2026-12-10T15:00:00Z')).late.length, 1);
+  const now = new Date('2026-12-03T17:00:00Z');
+  assert.equal(classify([tee], [], now).late.length, 1);
+  const g = classify([tee], [s365('100000000002', '2026-12-02T15:10:00Z', 'Test Buyer', '100 Main Street', '40000')], now);
+  assert.equal(g.late.length + g.due.length + g.upcoming.length, 0);
 });
 
 // ---- time slots --------------------------------------------------------------------------

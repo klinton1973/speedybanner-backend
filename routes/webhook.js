@@ -424,6 +424,47 @@ function formatDetails(details) {
   }).join('');
 }
 
+// The storefront sells a whole line as one cart row (qty 1) and writes the real count into the
+// specs text as "Qty: 2", or for T-shirts "5 shirts: ...". The Qty column then said 1 for an
+// order of two banners (#1289, 2026-12-02). Read the real count out of the specs, show it in
+// the Qty column, and drop the "Qty: N" line so the number appears in exactly one place.
+function lineQty(i) {
+  const segs = String(i.details || '').split(' · ').map(s => s.trim()).filter(Boolean);
+  const cartQty = Number.isFinite(Number(i.qty)) && Number(i.qty) > 0 ? Math.round(Number(i.qty)) : 1;
+  let n = null;
+  const rest = [];
+  for (const s of segs) {
+    const m = n === null && s.match(/^(?:qty|quantity)\s*:?\s*(\d{1,5})$/i);
+    if (m) { n = parseInt(m[1], 10); continue; }
+    rest.push(s);
+  }
+  if (n === null) {
+    const shirts = segs.map(s => s.match(/^(\d{1,5}) shirts?\b/i)).find(Boolean);
+    if (shirts) n = parseInt(shirts[1], 10);
+  }
+  const qty = n && n > 0 ? n * cartQty : cartQty;
+  return { qty, details: rest.join(' · ') };
+}
+
+function qtyCell(i, forShop) {
+  const { qty } = lineQty(i);
+  const base = 'padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:center';
+  if (qty > 1) {
+    return `<td style="${base}"><span style="display:inline-block;background:#fde047;color:#111827;font-weight:800;font-size:${forShop ? 20 : 16}px;padding:2px 10px;border-radius:6px">${qty}</span>${forShop ? '<div style="font-size:11px;font-weight:700;color:#b45309;margin-top:3px">PRINT ' + qty + '</div>' : ''}</td>`;
+  }
+  return `<td style="${base};font-weight:700">${qty}</td>`;
+}
+
+function priceCell(i) {
+  const { qty } = lineQty(i);
+  const total = Number(i.totalPrice) || 0;
+  const cents = Math.round(total * 100);
+  // "each" only when the total splits evenly; T-shirts price the first shirt differently.
+  const each = qty > 1 && cents > 0 && cents % qty === 0 && !/shirt/i.test(`${i.name || ''} ${i.details || ''}`)
+    ? `<div style="font-weight:400;font-size:12px;color:#6b7280">${qty} × $${(cents / qty / 100).toFixed(2)}</div>` : '';
+  return `<td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700">$${total.toFixed(2)}${each}</td>`;
+}
+
 function buildNotesSection(order) {
   const notes = (order.shipping_address || {}).notes;
   if (!notes) return '';
@@ -437,9 +478,9 @@ function buildCustomerEmail(order) {
   const items = (order.items || [])
     .map(i => `<tr>
       <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb">${itemLabel(i)}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#475569">${formatDetails(i.details)}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:center">${i.qty || 1}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700">$${Number(i.totalPrice).toFixed(2)}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#475569">${formatDetails(lineQty(i).details)}</td>
+      ${qtyCell(i, false)}
+      ${priceCell(i)}
     </tr>`)
     .join('');
   const flags = shippingFlags(order);
@@ -536,9 +577,9 @@ function buildAdminEmail(order, skipped) {
   const items = (order.items || [])
     .map(i => `<tr>
       <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;font-weight:600">${itemLabel(i)}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#475569">${formatDetails(i.details)}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:center">${i.qty || 1}</td>
-      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;text-align:right;font-weight:700">$${Number(i.totalPrice).toFixed(2)}</td>
+      <td style="padding:8px 12px;border-bottom:1px solid #e5e7eb;color:#475569">${formatDetails(lineQty(i).details)}</td>
+      ${qtyCell(i, true)}
+      ${priceCell(i)}
     </tr>`)
     .join('');
 
@@ -619,4 +660,5 @@ module.exports.deliverySchedule = deliverySchedule;
 module.exports.orderRef = orderRef;
 module.exports.subjectPrefix = subjectPrefix;
 module.exports.sendOrderText = sendOrderText;
+module.exports.lineQty = lineQty;
 module.exports._dates = { shippingFlags, leadDaysFor, etDate, isBusinessDay, addBusinessDays, escapeHtml };
